@@ -495,7 +495,7 @@ public final class SuggestionStripView extends RelativeLayout implements OnClick
         if (mClipboardHistory != null) {
             mClipboardHistory.consumeSuggestion();
         }
-        mStripVisibilityGroup.showSuggestionsStrip();
+        mStripVisibilityGroup.showSuggestionsStrip(false /* showsClipboardSuggestion */);
         if (mListener != null) {
             mListener.onClipboardChipDismissed();
         }
@@ -507,7 +507,7 @@ public final class SuggestionStripView extends RelativeLayout implements OnClick
         if (mClipboardHistory != null) {
             mClipboardHistory.consumeSuggestion();
         }
-        mStripVisibilityGroup.showSuggestionsStrip();
+        mStripVisibilityGroup.showSuggestionsStrip(false /* showsClipboardSuggestion */);
         if (entry == null || mListener == null) {
             return;
         }
