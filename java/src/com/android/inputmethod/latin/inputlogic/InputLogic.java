@@ -45,6 +45,7 @@ import com.android.inputmethod.latin.Suggest.OnGetSuggestedWordsCallback;
 import com.android.inputmethod.latin.SuggestedWords;
 import com.android.inputmethod.latin.SuggestedWords.SuggestedWordInfo;
 import com.android.inputmethod.latin.WordComposer;
+import com.android.inputmethod.latin.BinaryDictionary;
 import com.android.inputmethod.latin.common.Constants;
 import com.android.inputmethod.latin.common.InputPointers;
 import com.android.inputmethod.latin.common.StringUtils;
@@ -60,6 +61,7 @@ import com.android.inputmethod.latin.utils.StatsUtils;
 import com.android.inputmethod.latin.utils.TextRange;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.Locale;
 import java.util.TreeSet;
 import java.util.concurrent.TimeUnit;
@@ -71,6 +73,70 @@ import javax.annotation.Nonnull;
  */
 public final class InputLogic {
     private static final String TAG = InputLogic.class.getSimpleName();
+
+    // NX809J: The static main-dictionary format in our build can't carry whitelist "shortcut"
+    // entries, so the classic AOSP typo->correct-form whitelist (i->I, im->I'm, alot->a lot, ...)
+    // is restored here in code. Applied only for English, only when auto-correction is on, and only
+    // when the committed word exactly matches a key (so manually-capitalized input is left alone).
+    private static final HashMap<String, String> sWhitelistCorrections = new HashMap<>();
+    static {
+        final HashMap<String, String> M = sWhitelistCorrections;
+        M.put("UnitedStates", "United States");
+        M.put("acomodate", "accommodate");
+        M.put("aint", "ain't");
+        M.put("alot", "a lot");
+        M.put("amd", "and");
+        M.put("andteh", "and the");
+        M.put("arent", "aren't");
+        M.put("bern", "been");
+        M.put("didint", "didn't");
+        M.put("hed", "he'd");
+        M.put("heres", "here's");
+        M.put("howd", "how'd");
+        M.put("howll", "how'll");
+        M.put("howve", "how've");
+        M.put("i", "I");
+        M.put("il", "I'll");
+        M.put("im", "I'm");
+        M.put("inteh", "in the");
+        M.put("itd", "it'd");
+        M.put("itsa", "it's a");
+        M.put("maam", "ma'am");
+        M.put("mot", "not");
+        M.put("mote", "note");
+        M.put("os", "is");
+        M.put("shel", "she'll");
+        M.put("shouldent", "shouldn't");
+        M.put("thatd", "that'd");
+        M.put("uf", "if");
+        M.put("un", "in");
+        M.put("unitedstates", "United States");
+        M.put("visavis", "vis-a-vis");
+        M.put("wel", "we'll");
+        M.put("wer", "we're");
+        M.put("whatd", "what'd");
+        M.put("whatm", "what'm");
+        M.put("whatre", "what're");
+        M.put("whered", "where'd");
+        M.put("wherell", "where'll");
+        M.put("wheres", "where's");
+        M.put("wholl", "who'll");
+        M.put("whove", "who've");
+        M.put("whyd", "why'd");
+        M.put("whyll", "why'll");
+        M.put("whyve", "why've");
+        M.put("wierd", "weird");
+        M.put("yall", "y'all");
+        M.put("youd", "you'd");
+    }
+
+    private String whitelistCorrectionOrNull(final SettingsValues settingsValues,
+            final String word) {
+        if (word == null || !settingsValues.mAutoCorrectionEnabledPerUserSettings) return null;
+        final Locale locale = settingsValues.mLocale;
+        if (locale == null || !Locale.ENGLISH.getLanguage().equals(locale.getLanguage())) return null;
+        return sWhitelistCorrections.get(word);
+    }
 
     // TODO : Remove this member when we can.
     final LatinIME mLatinIME;
@@ -108,6 +174,9 @@ public final class InputLogic {
     // The word being corrected while the cursor is in the middle of the word.
     // Note: This does not have a composing span, so it must be handled separately.
     private String mWordBeingCorrectedByCursor = null;
+    // NX809J: word selected by the user (double tap) whose alternatives are in the strip.
+    // The editor keeps the selection; picking an alternative replaces it.
+    private String mSelectedWordForAlternatives = null;
 
     /**
      * Create a new instance of the input logic.
@@ -302,6 +371,18 @@ public final class InputLogic {
         final Event event = Event.createSuggestionPickedEvent(suggestionInfo);
         final InputTransaction inputTransaction = new InputTransaction(settingsValues,
                 event, SystemClock.uptimeMillis(), mSpaceState, keyboardShiftState);
+        if (mSelectedWordForAlternatives != null && mConnection.hasSelection()) {
+            // Alternative for a selected word: the editor replaces the selection.
+            inputTransaction.setDidAffectContents();
+            mSelectedWordForAlternatives = null;
+            resetComposingState(true /* alsoResetLastComposedWord */);
+            mConnection.beginBatchEdit();
+            mConnection.commitText(suggestion, 1);
+            mConnection.endBatchEdit();
+            mSpaceState = SpaceState.NONE;
+            inputTransaction.requireShiftUpdate(InputTransaction.SHIFT_UPDATE_NOW);
+            return inputTransaction;
+        }
         // Manual pick affects the contents of the editor, so we take note of this. It's important
         // for the sequence of language switching.
         inputTransaction.setDidAffectContents();
@@ -450,6 +531,7 @@ public final class InputLogic {
             @Nonnull final Event event, final int keyboardShiftMode,
             final int currentKeyboardScriptId, final LatinIME.UIHandler handler) {
         mWordBeingCorrectedByCursor = null;
+        dropSelectedWordAlternatives();
         final Event processedEvent = mWordComposer.processEvent(event);
         final InputTransaction inputTransaction = new InputTransaction(settingsValues,
                 processedEvent, SystemClock.uptimeMillis(), mSpaceState,
@@ -505,6 +587,7 @@ public final class InputLogic {
     public void onStartBatchInput(final SettingsValues settingsValues,
             final KeyboardSwitcher keyboardSwitcher, final LatinIME.UIHandler handler) {
         mWordBeingCorrectedByCursor = null;
+        dropSelectedWordAlternatives();
         mInputLogicHandler.onStartBatchInput();
         handler.showGesturePreviewAndSuggestionStrip(
                 SuggestedWords.getEmptyInstance(), false /* dismissGestureFloatingPreviewText */);
@@ -1544,11 +1627,16 @@ public final class InputLogic {
         // of the batch input will replace the new composition. This may happen in the corner case
         // that the app moves the cursor on its own accord during a batch input.
                 || mInputLogicHandler.isInBatchInput()
-        // If the cursor is not touching a word, or if there is a selection, return right away.
-                || mConnection.hasSelection()
         // If we don't know the cursor location, return.
                 || mConnection.getExpectedSelectionStart() < 0) {
+            mSelectedWordForAlternatives = null;
             mSuggestionStripViewAccessor.setNeutralSuggestionStrip();
+            return;
+        }
+        mSelectedWordForAlternatives = null;
+        // A selected word (double tap) gets its alternatives; any other selection, nothing.
+        if (mConnection.hasSelection()) {
+            showAlternativesForSelectedWord(settingsValues);
             return;
         }
         final int expectedCursorPosition = mConnection.getExpectedSelectionStart();
@@ -1832,6 +1920,42 @@ public final class InputLogic {
      * @param word the word to evaluate.
      * @return whether it's fine to resume suggestions on this word.
      */
+    private void showAlternativesForSelectedWord(final SettingsValues settingsValues) {
+        final CharSequence selected = mConnection.getSelectedText(0 /* flags */);
+        final String word = selected == null ? "" : selected.toString();
+        if (word.isEmpty() || word.length() > BinaryDictionary.DICTIONARY_MAX_WORD_LENGTH
+                || !isResumableWord(settingsValues, word)) {
+            mSuggestionStripViewAccessor.setNeutralSuggestionStrip();
+            return;
+        }
+        for (int i = 0; i < word.length(); i = word.offsetByCodePoints(i, 1)) {
+            final int cp = word.codePointAt(i);
+            if (!settingsValues.isWordCodePoint(cp)) {
+                mSuggestionStripViewAccessor.setNeutralSuggestionStrip();
+                return;
+            }
+        }
+        // The composer only feeds the suggestion lookup; no composing region is set, so the
+        // editor's selection stays as it is until the user picks or types.
+        final int[] codePoints = StringUtils.toCodePointArray(word);
+        mWordComposer.setComposingWord(codePoints,
+                mLatinIME.getCoordinatesForCurrentKeyboard(codePoints));
+        mSelectedWordForAlternatives = word;
+        mInputLogicHandler.getSuggestedWords(Suggest.SESSION_ID_TYPING,
+                SuggestedWords.NOT_A_SEQUENCE_NUMBER, new OnGetSuggestedWordsCallback() {
+                    @Override
+                    public void onGetSuggestedWords(final SuggestedWords suggestedWords) {
+                        if (mSelectedWordForAlternatives == null) return;
+                        doShowSuggestionsAndClearAutoCorrectionIndicator(suggestedWords);
+                    }});
+    }
+
+    private void dropSelectedWordAlternatives() {
+        if (mSelectedWordForAlternatives == null) return;
+        mSelectedWordForAlternatives = null;
+        resetComposingState(true /* alsoResetLastComposedWord */);
+    }
+
     private static boolean isResumableWord(final SettingsValues settings, final String word) {
         final int firstCodePoint = word.codePointAt(0);
         return settings.isWordCodePoint(firstCodePoint)
@@ -1896,7 +2020,9 @@ public final class InputLogic {
     // TODO: how is this different from startInput ?!
     private void resetEntireInputState(final int newSelStart, final int newSelEnd,
             final boolean clearSuggestionStrip) {
-        final boolean shouldFinishComposition = mWordComposer.isComposingWord();
+        final boolean shouldFinishComposition = mWordComposer.isComposingWord()
+                && mSelectedWordForAlternatives == null;
+        mSelectedWordForAlternatives = null;
         resetComposingState(true /* alsoResetLastComposedWord */);
         if (clearSuggestionStrip) {
             mSuggestionStripViewAccessor.setNeutralSuggestionStrip();
@@ -2085,7 +2211,10 @@ public final class InputLogic {
         final String typedWord = mWordComposer.getTypedWord();
         if (typedWord.length() > 0) {
             final boolean isBatchMode = mWordComposer.isBatchMode();
-            commitChosenWord(settingsValues, typedWord,
+            // NX809J: restore the dictionary whitelist (i->I, im->I'm, ...) at commit time.
+            final String whitelisted = whitelistCorrectionOrNull(settingsValues, typedWord);
+            final String wordToCommit = whitelisted != null ? whitelisted : typedWord;
+            commitChosenWord(settingsValues, wordToCommit,
                     LastComposedWord.COMMIT_TYPE_USER_TYPED_WORD, separatorString);
             StatsUtils.onWordCommitUserTyped(typedWord, isBatchMode);
         }
@@ -2124,8 +2253,13 @@ public final class InputLogic {
         }
         final SuggestedWordInfo autoCorrectionOrNull = mWordComposer.getAutoCorrectionOrNull();
         final String typedWord = mWordComposer.getTypedWord();
-        final String stringToCommit = (autoCorrectionOrNull != null)
+        String stringToCommit = (autoCorrectionOrNull != null)
                 ? autoCorrectionOrNull.mWord : typedWord;
+        if (autoCorrectionOrNull == null) {
+            // NX809J: no engine auto-correction fired; apply the code whitelist (i->I, ...).
+            final String whitelisted = whitelistCorrectionOrNull(settingsValues, typedWord);
+            if (whitelisted != null) stringToCommit = whitelisted;
+        }
         if (stringToCommit != null) {
             if (TextUtils.isEmpty(typedWord)) {
                 throw new RuntimeException("We have an auto-correction but the typed word "
