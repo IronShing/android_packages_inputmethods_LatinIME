@@ -260,7 +260,8 @@ public final class SuggestionStripView extends RelativeLayout implements OnClick
     public void updateVisibility(final boolean shouldBeVisible, final boolean isFullscreenMode) {
         mShouldBeVisible = shouldBeVisible;
         mIsFullscreenMode = isFullscreenMode;
-        final boolean isVisible = shouldBeVisible || mInlineSuggestionsStrip.hasSuggestions();
+        final boolean isVisible = shouldBeVisible || mInlineSuggestionsStrip.hasSuggestions()
+                || shouldShowClipboardSuggestion();
         final int visibility = isVisible ? VISIBLE : (isFullscreenMode ? GONE : INVISIBLE);
         setVisibility(visibility);
         final SettingsValues currentSettingsValues = Settings.getInstance().getCurrent();
@@ -350,6 +351,7 @@ public final class SuggestionStripView extends RelativeLayout implements OnClick
             }
         }
         mStripVisibilityGroup.showSuggestionsStrip(shouldShowClipboardSuggestion());
+        updateVisibility(mShouldBeVisible, mIsFullscreenMode);
     }
 
     @Nonnull
